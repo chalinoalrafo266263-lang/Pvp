@@ -1,0 +1,389 @@
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Window = WindUI:CreateWindow({
+    Title = "Yupitactico Hub | PVP PAID",
+    Icon = "shield",
+    Author = "Yupitactico",
+    Folder = "YupitacticoHub",
+    Size = UDim2.fromOffset(580, 460),
+    Transparent = true,
+    Theme = "Dark",
+    SideBarWidth = 200
+})
+
+-- Variables Globales
+local fovSize = 150
+local silentAimEnabled = false
+local showAimLine = false
+local showFOVCircle = false
+local fovCircle = nil
+local aimLine = nil
+local renderSteppedConnection = nil
+local currentTarget = nil
+
+-- Variables para movimiento
+local walkSpeedValue = 16
+local jumpPowerValue = 50
+local flyEnabled = false
+local noclipEnabled = false
+
+-- ==========================================
+-- FUNCIONES AUXILIARES
+-- ==========================================
+
+function getNearestEnemyInFOV()
+    local character = game.Players.LocalPlayer.Character
+    if not character or not character:FindFirstChild("HumanoidRootPart") then return nil end
+
+    local hrp = character.HumanoidRootPart
+    local nearestEnemy = nil
+    local nearestDistance = math.huge
+    local camera = workspace.CurrentCamera
+
+    for _, player in pairs(game.Players:GetPlayers()) do
+        if player ~= game.Players.LocalPlayer and player.Character then
+            local enemyHrp = player.Character:FindFirstChild("HumanoidRootPart")
+            local enemyHumanoid = player.Character:FindFirstChild("Humanoid")
+            
+            if enemyHrp and enemyHumanoid and enemyHumanoid.Health > 0 then
+                local distance = (hrp.Position - enemyHrp.Position).Magnitude
+                local direction = (enemyHrp.Position - hrp.Position).unit
+                local lookVector = camera.CFrame.LookVector
+                local angle = math.acos(math.clamp(lookVector:Dot(direction), -1, 1))
+                local fovAngle = math.rad(fovSize / 2)
+                
+                if distance < nearestDistance and angle <= fovAngle then
+                    nearestDistance = distance
+                    nearestEnemy = {
+                        Player = player,
+                        Character = player.Character,
+                        HRP = enemyHrp,
+                        Distance = distance
+                    }
+                end
+            end
+        end
+    end
+    return nearestEnemy
+end
+
+function createFOVCircle()
+    if fovCircle then return end
+    local playerGui = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+    
+    fovCircle = Instance.new("Frame")
+    fovCircle.Name = "FOVCircle"
+    fovCircle.Size = UDim2.new(0, fovSize * 2, 0, fovSize * 2)
+    fovCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+    fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+    fovCircle.BackgroundTransparency = 0.7
+    fovCircle.BackgroundColor3 = Color3.fromRGB(255, 0, 0)
+    fovCircle.BorderSizePixel = 2
+    fovCircle.BorderColor3 = Color3.fromRGB(255, 255, 255)
+    fovCircle.Visible = false
+    fovCircle.ZIndex = 1000
+    
+    local uiCorner = Instance.new("UICorner")
+    uiCorner.CornerRadius = UDim.new(1, 0)
+    uiCorner.Parent = fovCircle
+    
+    fovCircle.Parent = playerGui
+end
+
+function updateFOVCirclePosition()
+    if not fovCircle or not showFOVCircle then return end
+    fovCircle.Size = UDim2.new(0, fovSize * 2, 0, fovSize * 2)
+end
+
+function drawAimLine(targetPosition)
+    if not showAimLine then 
+        if aimLine then aimLine:Destroy(); aimLine = nil end
+        return 
+    end
+
+    local playerGui = game.Players.LocalPlayer:WaitForChild("PlayerGui")
+    local camera = workspace.CurrentCamera
+    local screenPos, onScreen = camera:WorldToViewportPoint(targetPosition)
+    
+    if not onScreen then 
+        if aimLine then aimLine:Destroy(); aimLine = nil end
+        return 
+    end
+    
+    if not aimLine then
+        aimLine = Instance.new("Frame")
+        aimLine.Name = "AimLine"
+        aimLine.BackgroundTransparency = 0
+        aimLine.BackgroundColor3 = Color3.fromRGB(255, 255, 0)
+        aimLine.BorderSizePixel = 0
+        aimLine.ZIndex = 999
+        aimLine.AnchorPoint = Vector2.new(0.5, 0.5)
+        aimLine.Parent = playerGui
+    end
+    
+    local centerX = camera.ViewportSize.X / 2
+    local centerY = camera.ViewportSize.Y / 2
+    local deltaX = screenPos.X - centerX
+    local deltaY = screenPos.Y - centerY
+    local length = math.sqrt(deltaX^2 + deltaY^2)
+    local angle = math.deg(math.atan2(deltaY, deltaX))
+    
+    aimLine.Size = UDim2.new(0, length, 0, 2)
+    aimLine.Position = UDim2.new(0, centerX, 0, centerY)
+    aimLine.Rotation = angle
+end
+
+function applyWalkSpeed()
+    local char = game.Players.LocalPlayer.Character
+    if char and char:FindFirstChild("Humanoid") then
+        char.Humanoid.WalkSpeed = walkSpeedValue
+    end
+end
+
+function applyJumpPower()
+    local char = game.Players.LocalPlayer.Character
+    if char and char:FindFirstChild("Humanoid") then
+        char.Humanoid.JumpPower = jumpPowerValue
+    end
+end
+
+function updateMovementStats()
+    -- Aplicar constantemente velocidad y salto
+    applyWalkSpeed()
+    applyJumpPower()
+end
+
+function updateAimSystem()
+    if silentAimEnabled then
+        local target = getNearestEnemyInFOV()
+        if target then
+            currentTarget = target
+            drawAimLine(target.HRP.Position)
+        else
+            currentTarget = nil
+            if aimLine then aimLine:Destroy(); aimLine = nil end
+        end
+    else
+        if aimLine then aimLine:Destroy(); aimLine = nil end
+    end
+end
+
+function updateNoclip()
+    local char = game.Players.LocalPlayer.Character
+    if not char then return end
+    
+    for _, part in pairs(char:GetDescendants()) do
+        if part:IsA("BasePart") then
+            part.CanCollide = not noclipEnabled
+        end
+    end
+end
+
+-- ==========================================
+-- INTERFAZ DE USUARIO
+-- ==========================================
+
+local Main = Window:Tab({ Title = "Home", Icon = "home" })
+Main:Paragraph({ Title = "Yupitactico Hub", Desc = "PVP PAID - Versión Optimizada" })
+Main:Button({
+    Title = "Load Hub",
+    Desc = "Inicializar sistemas",
+    Callback = function()
+        createFOVCircle()
+        print("Sistemas inicializados.")
+    end
+})
+
+local Combat = Window:Tab({ Title = "Combat", Icon = "sword" })
+
+Combat:Slider({
+    Title = "FOV Size",
+    Min = 0, Max = 500, Default = 150,
+    Callback = function(Value)
+        fovSize = Value
+        if fovCircle then
+            fovCircle.Size = UDim2.new(0, Value * 2, 0, Value * 2)
+        end
+    end
+})
+
+Combat:Toggle({
+    Title = "Show FOV Circle",
+    Default = false,
+    Callback = function(Value)
+        showFOVCircle = Value
+        if fovCircle then 
+            fovCircle.Visible = Value 
+        end
+    end
+})
+
+Combat:Toggle({
+    Title = "Show Aim Line",
+    Default = false,
+    Callback = function(Value)
+        showAimLine = Value
+        if not Value and aimLine then 
+            aimLine:Destroy()
+            aimLine = nil 
+        end
+    end
+})
+
+Combat:Toggle({
+    Title = "Silent Aim (Experimental)",
+    Default = false,
+    Desc = "Requiere configuración específica del juego",
+    Callback = function(Value)
+        silentAimEnabled = Value
+        
+        if Value then
+            if not renderSteppedConnection then
+                renderSteppedConnection = game:GetService("RunService").RenderStepped:Connect(function()
+                    updateFOVCirclePosition()
+                    updateAimSystem()
+                    updateMovementStats()
+                    if noclipEnabled then updateNoclip() end
+                end)
+            end
+        else
+            if renderSteppedConnection then
+                renderSteppedConnection:Disconnect()
+                renderSteppedConnection = nil
+            end
+            if aimLine then 
+                aimLine:Destroy()
+                aimLine = nil 
+            end
+        end
+    end
+})
+
+Combat:Toggle({
+    Title = "Melee Aura",
+    Default = false,
+    Desc = "Ataca automáticamente a enemigos cercanos",
+    Callback = function(Value)
+        if Value then
+            spawn(function()
+                while Value do
+                    wait(0.1)
+                    local character = game.Players.LocalPlayer.Character
+                    if character and character:FindFirstChild("HumanoidRootPart") then
+                        local hrp = character.HumanoidRootPart
+                        local maxDistance = 15
+                        local tool = character:FindFirstChildWhichIsA("Tool")
+                        
+                        if tool then
+                            for _, player in pairs(game.Players:GetPlayers()) do  
+                                if player ~= game.Players.LocalPlayer and player.Character then  
+                                    local enemyHrp = player.Character:FindFirstChild("HumanoidRootPart")  
+                                    if enemyHrp then  
+                                        local distance = (hrp.Position - enemyHrp.Position).Magnitude  
+                                        if distance <= maxDistance then  
+                                            pcall(function() tool:Activate() end)
+                                            break
+                                        end  
+                                    end  
+                                end  
+                            end  
+                        end
+                    end  
+                end  
+            end)  
+        end  
+    end
+})
+
+local Movement = Window:Tab({ Title = "Movement", Icon = "user" })
+
+Movement:Slider({
+    Title = "Walk Speed",
+    Min = 16, Max = 200, Default = 16,
+    Callback = function(Value)
+        walkSpeedValue = Value
+        applyWalkSpeed()
+    end
+})
+
+Movement:Slider({
+    Title = "Jump Power",
+    Min = 50, Max = 300, Default = 50,
+    Callback = function(Value)
+        jumpPowerValue = Value
+        applyJumpPower()
+    end
+})
+
+Movement:Toggle({
+    Title = "Fly",
+    Default = false,
+    Callback = function(Value)
+        flyEnabled = Value
+        local char = game.Players.LocalPlayer.Character
+        if not char then return end
+        local humanoid = char:FindFirstChild("Humanoid")
+        if humanoid then humanoid.PlatformStand = Value end
+
+        local root = char:FindFirstChild("HumanoidRootPart")
+        if not root then return end
+
+        if Value then  
+            local bv = Instance.new("BodyVelocity")  
+            bv.Name = "FlyBV"  
+            bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)  
+            bv.Velocity = Vector3.new(0, 0, 0)  
+            bv.Parent = root  
+              
+            spawn(function()  
+                while flyEnabled and bv.Parent do  
+                    wait()  
+                    local camera = workspace.CurrentCamera  
+                    local moveDirection = camera.CFrame.LookVector * 50 
+                    if game:GetService("UserInputService"):IsKeyDown(Enum.KeyCode.Space) then
+                        moveDirection = moveDirection + Vector3.new(0, 50, 0)
+                    end
+                    bv.Velocity = moveDirection  
+                end  
+            end)  
+        else  
+            local bv = root:FindFirstChild("FlyBV")  
+            if bv then bv:Destroy() end  
+        end  
+    end
+})
+
+local Money = Window:Tab({ Title = "Money", Icon = "dollar-sign" })
+
+Money:Button({
+    Title = "Auto Deposit $100",
+    Callback = function()
+        print("Buscando ATM...")
+    end
+})
+
+local Misc = Window:Tab({ Title = "Misc", Icon = "box" })
+
+Misc:Toggle({
+    Title = "Noclip",
+    Default = false,
+    Callback = function(Value)
+        noclipEnabled = Value
+        updateNoclip()
+    end
+})
+
+local Settings = Window:Tab({ Title = "Settings", Icon = "settings" })
+Settings:Button({ Title = "Destroy UI", Callback = function() WindUI:Destroy() end })
+
+-- Inicializar
+createFOVCircle()
+
+-- Conectar CharacterAdded para aplicar stats cuando respawnes
+game.Players.LocalPlayer.CharacterAdded:Connect(function(char)
+    char:WaitForChild("Humanoid")
+    wait(0.5)
+    applyWalkSpeed()
+    applyJumpPower()
+    if noclipEnabled then updateNoclip() end
+end)
